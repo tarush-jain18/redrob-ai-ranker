@@ -1,8 +1,22 @@
+# Python
 venv/
+.venv/
 __pycache__/
+*.py[cod]
+
+# Secrets
+.env
+
+# OS / editor
 .DS_Store
+.vscode/
+.idea/
+
+# Generated output
 output/
 
+# Large challenge data (not committed)
 data/candidates.jsonl
 data/*.jsonl
+
 *.app

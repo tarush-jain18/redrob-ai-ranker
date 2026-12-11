@@ -1,2 +1,5 @@
-streamlit
+sentence-transformers
+scikit-learn
+python-docx
 pandas
+streamlit
