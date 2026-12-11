@@ -20,3 +20,8 @@ data/candidates.jsonl
 data/*.jsonl
 
 *.app
+
+# Test artifacts
+.coverage
+.pytest_cache/
+htmlcov/

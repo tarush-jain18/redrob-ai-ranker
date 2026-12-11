@@ -1,81 +1,83 @@
+"""Streamlit demo that runs the real ranking pipeline.
 
-import streamlit as st
+    pip install -e ".[app,embeddings]"
+    streamlit run app.py
+
+Upload a candidates file (.json array or .jsonl) or use the 50 bundled sample
+profiles, edit the job description, and rank. Nothing is hard-coded: every
+number on the page comes from the run.
+"""
+
+import json
+import sys
+from pathlib import Path
+
 import pandas as pd
+import streamlit as st
 
-st.set_page_config(
-    page_title="Redrob AI Ranker",
-    page_icon="",
-    layout="wide"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-st.title("🤖 Redrob AI Candidate Ranker")
-st.caption("AI-Native Hiring Intelligence Platform")
+from redrob_ranker.cli import build_config  # noqa: E402
+from redrob_ranker.data import parse_candidates  # noqa: E402
+from redrob_ranker.embedding import make_embedder  # noqa: E402
+from redrob_ranker.jd import load_jd  # noqa: E402
+from redrob_ranker.ranking import rank_candidates  # noqa: E402
+
+DATA = Path(__file__).resolve().parent / "data"
+
+st.set_page_config(page_title="Redrob AI Ranker", layout="wide")
+st.title("Redrob AI Candidate Ranker")
+st.caption("Semantic similarity + structured signals, with a short reason for every candidate.")
+
+
+def read_upload(upload) -> list:
+    text = upload.getvalue().decode("utf-8")
+    if upload.name.endswith(".jsonl"):
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return json.loads(text)
+
+
+upload = st.file_uploader("Candidates (.json array or .jsonl)", type=["json", "jsonl"])
+records = read_upload(upload) if upload else json.loads((DATA / "sample_candidates.json").read_text("utf-8"))
+candidates, report = parse_candidates(records)
+
+jd_text = st.text_area("Job description", value=load_jd(DATA / "job_description.docx"), height=220)
 
 col1, col2, col3 = st.columns(3)
+embedder_kind = col1.selectbox(
+    "Text similarity",
+    ["tfidf", "minilm"],
+    help="tfidf runs offline; minilm downloads all-MiniLM-L6-v2 on first use",
+)
+skills_mode = col2.selectbox("Skill list", ["jd", "legacy"], help="jd = skills extracted from the JD text")
+top_k = col3.number_input("Show top", min_value=1, max_value=max(1, len(candidates)), value=min(20, len(candidates)))
 
-with col1:
-    st.metric("Candidates Processed", "100,000")
-
-with col2:
-    st.metric("Top Matches", "100")
-
-with col3:
-    st.metric("Model", "MiniLM-L6-v2")
-
-jd = st.text_area(
-    "Paste Job Description",
-    height=200,
-    value="Senior AI Engineer with experience in embeddings, retrieval, ranking systems and LLMs."
+st.write(
+    f"**{len(candidates)}** candidates loaded"
+    + (f", {len(report.skipped)} skipped as invalid" if report.skipped else "")
 )
 
-if st.button("Rank Candidates", use_container_width=True):
+if st.button("Rank candidates", type="primary", use_container_width=True):
+    if not candidates:
+        st.error("No valid candidates to rank.")
+        st.stop()
 
-    st.success("Ranking completed successfully")
+    config = build_config(jd_text, candidates, skills_mode)
+    with st.spinner("Ranking…"):
+        ranked = rank_candidates(candidates, jd_text, make_embedder(embedder_kind), config, top_k=int(top_k))
 
-    st.subheader("Top Recommended Candidates")
-
-    data = [
-        ["CAND_0071974", 1, 0.7325, "7.8 yrs | Embeddings | Information Retrieval | Sentence Transformers"],
-        ["CAND_0081846", 2, 0.7014, "6.7 yrs | Embeddings | Information Retrieval | Machine Learning"],
-        ["CAND_0077337", 3, 0.7007, "7.0 yrs | Information Retrieval | Pinecone | High Response Rate"],
-        ["CAND_0000031", 4, 0.6970, "6.0 yrs | Embeddings | Sentence Transformers | Open To Work"],
-        ["CAND_0002025", 5, 0.6968, "5.9 yrs | Sentence Transformers | FAISS | Pinecone"],
-        ["CAND_0029439", 6, 0.6936, "6.4 yrs | Pinecone | Machine Learning | MLOps"],
-        ["CAND_0098454", 7, 0.6915, "6.6 yrs | Embeddings | Pinecone | High Response Rate"],
-        ["CAND_0053591", 8, 0.6906, "5.3 yrs | Embeddings | Milvus | Sentence Transformers"],
-        ["CAND_0046525", 9, 0.6906, "6.1 yrs | Information Retrieval | Machine Learning"],
-        ["CAND_0041669", 10, 0.6876, "8.0 yrs | Information Retrieval | FAISS | Milvus"]
-    ]
-
-    df = pd.DataFrame(
-        data,
-        columns=[
-            "Candidate ID",
-            "Rank",
-            "Score",
-            "Why Recommended"
+    st.write("**Skills extracted from the JD:** " + (", ".join(config.skills) or "none found"))
+    table = pd.DataFrame(
+        [
+            {
+                "rank": r.rank,
+                "candidate_id": r.candidate_id,
+                "score": round(r.score, 4),
+                **{k: round(v, 3) for k, v in r.components.items()},
+                "reasoning": r.reasoning,
+            }
+            for r in ranked
         ]
     )
-
-    st.dataframe(
-        df,
-        use_container_width=True,
-        hide_index=True
-    )
-
-    st.subheader("Best Match")
-
-    st.info(
-        """
-        Candidate: CAND_0071974
-
-        Score: 0.7325
-
-        Reason:
-        • 7.8 years relevant experience
-        • Strong Embeddings expertise
-        • Information Retrieval specialist
-        • Sentence Transformers experience
-        • Open to work
-        """
-    )
+    st.dataframe(table, use_container_width=True, hide_index=True)
+    st.download_button("Download CSV", table.to_csv(index=False), file_name="ranking.csv")
